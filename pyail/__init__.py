@@ -1,5 +1,10 @@
-__version__ = '0.0.2'
 import logging
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    __version__ = version('pyail')
+except PackageNotFoundError:  # Running directly from an uninstalled checkout.
+    __version__ = '0+unknown'
 
 FORMAT = "%(levelname)s [%(filename)s:%(lineno)s - %(funcName)s() ] %(message)s"
 formatter = logging.Formatter(FORMAT)

@@ -13,7 +13,10 @@ def chat_query_params(page, page_size, languages=None, **params):
 
 def raise_chat_api_error(response):
     if isinstance(response, dict) and 'errors' in response:
-        raise AILServerError(f'Chat API request failed: {response["errors"]}')
+        errors = response['errors']
+        if isinstance(errors, tuple) and len(errors) == 2 and isinstance(errors[0], int):
+            raise AILServerError.from_status(errors[0])
+        raise AILServerError('Chat API request failed.')
     if not isinstance(response, dict):
         raise PyAILUnexpectedResponse('Invalid chat API response.')
 
@@ -24,10 +27,8 @@ def parse_chat_discovery_page(response):
         instance = response['instance']
         chats = list(response['chats'])
         page_count = int(response['pagination']['page_count'])
-    except (KeyError, TypeError, ValueError) as error:
-        raise PyAILUnexpectedResponse(
-            'Invalid chat discovery response.'
-        ) from error
+    except (KeyError, TypeError, ValueError):
+        raise PyAILUnexpectedResponse('Invalid chat discovery response.') from None
     return instance, chats, page_count
 
 
@@ -40,10 +41,8 @@ def parse_chat_page(response, metadata_key):
             for date_key, values in response['messages'].items()
         }
         page_count = int(response['pagination']['page_count'])
-    except (KeyError, TypeError, ValueError) as error:
-        raise PyAILUnexpectedResponse(
-            f'Invalid {metadata_key} message response.'
-        ) from error
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise PyAILUnexpectedResponse(f'Invalid {metadata_key} message response.') from None
     return metadata, messages, page_count
 
 

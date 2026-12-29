@@ -1,11 +1,11 @@
 PyAIL
 ======
 
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 
 # PyAIL - Python library using the AIL Rest API
 
-PyAIL is a Python library to access [AIL](https://github.com/ail-project/ail-framework) platforms via their REST API.
+PyAIL is a Python library to access [AIL](https://github.com/ail-project/ail-framework) platforms via their REST API. It requires Python 3.11 or later.
 
 ## Installation
 
@@ -17,33 +17,109 @@ pip install pyail
 
 ### Creating an AIL client
 
+Set `AIL_URL` to the base URL of your instance, such as `https://ail.example.org/ail`,
+and `AIL_API_KEY` to your API key. Use HTTPS to protect the key in transit.
+
 ```python
+import os
+
 from pyail import PyAIL
 
-ail_url = 'https://localhost:7000'
-ail_key = '<AIL API KEY>'
-try:
-    pyail = PyAIL(ail_url, ail_key, ssl=False)
-except Exception as e:
-    print(e)
-    sys.exit(0)
+ail_url = os.environ['AIL_URL']
+ail_key = os.environ['AIL_API_KEY']
 
-pyail.ping()
+with PyAIL(ail_url, ail_key) as pyail:
+    version = pyail.get_version()
+    instances = pyail.get_chat_instances()
 ```
 
-### Proxy authentication
+Construction sends an authenticated `GET` to `api/v1/ping` and expects HTTP 200
+with `{"status": "pong"}`. A failed check closes the session and raises an
+exception. You can call `pyail.ping()` again to check availability later.
 
-For a reverse proxy using HTTP Basic authentication:
+Each client reuses one Requests session. Reuse the client across calls to benefit
+from connection pooling. The context manager closes it automatically, including
+when an exception occurs. You can also manage its lifetime explicitly.
+
+```python
+pyail = PyAIL(ail_url, ail_key)
+try:
+    version = pyail.get_version()
+finally:
+    pyail.close()
+```
+
+Calling `close()` more than once is safe. Create a new client after closing one.
+
+### Connection settings
+
+- TLS certificate verification is enabled by default. For a private CA, pass
+  `ssl='/path/to/ca-bundle.pem'`. Use `cert` for a client certificate.
+  Setting `ssl=False` disables verification and leaves TLS warnings enabled.
+- The default `timeout=(5, 30)` allows 5 seconds to connect and 30 seconds
+  between reads. Pass a number to set both timeouts or `None` to disable them.
+  PyAIL does not retry failed requests automatically.
+- Redirects are disabled by default. Use the final base URL or enable
+  `allow_redirects=True` for redirects within the same scheme, host and port.
+- Use `proxies` for a Requests proxy mapping and `tool` to identify your application
+  in the user agent. Set `debug=True` to log the method, HTTP status and elapsed time.
+  PyAIL omits URLs, headers, request bodies and response bodies from these logs.
+
+### Reverse proxy authentication
+
+By default PyAIL sends the API key in `Authorization`. When the reverse proxy
+requires HTTP Basic authentication, pass `auth` so PyAIL sends the AIL key in
+`X-AIL-AUTH` and reserves `Authorization` for the proxy.
 
 ```python
 from requests.auth import HTTPBasicAuth
 
-pyail = PyAIL(
-    'https://example.org/ail',
-    '<AIL API KEY>',
-    auth=HTTPBasicAuth('<PROXY USERNAME>', '<PROXY PASSWORD>'),
-)
+auth = HTTPBasicAuth(os.environ['PROXY_USER'], os.environ['PROXY_PASSWORD'])
+with PyAIL(ail_url, ail_key, auth=auth, ssl='/path/to/ca-bundle.pem') as pyail:
+    version = pyail.get_version()
 ```
+
+### Error handling
+
+All PyAIL exceptions inherit from `PyAILError` and can be imported from `pyail`.
+Use `exc.status_code` for the HTTP status when available and `exc.message` for
+a diagnostic that omits response content.
+
+| Condition | Exception |
+| --- | --- |
+| Missing URL or key | `NoURL` or `NoKey` |
+| Invalid base URL | `AILInvalidURL` |
+| Network failure | `AILConnectionError` |
+| Timeout or TLS failure | `AILTimeoutError` or `AILSSLError`, both subclasses of `AILConnectionError` |
+| Invalid key format, HTTP 400 during the initial ping, or HTTP 401 | `AILAuthenticationError` |
+| HTTP 403, 404 or 429 | `AILPermissionError`, `AILNotFoundError` or `AILRateLimitError` |
+| Other HTTP errors, including 5xx | `AILServerError`, the base for the HTTP exceptions above |
+| Invalid ping response, invalid JSON on success or a blocked redirect | `PyAILUnexpectedResponse` |
+
+The initial ping raises on every HTTP error. After construction, ordinary API
+calls preserve the existing return value for JSON 4xx responses. Check for
+`{"errors": (status_code, response_body)}` before using the result. The body may
+contain sensitive data. Non-JSON 4xx responses and all 5xx responses raise
+exceptions. Chat export helpers also raise on API errors.
+
+```python
+from pyail import AILAuthenticationError, AILConnectionError, PyAILError
+
+try:
+    with PyAIL(ail_url, ail_key) as pyail:
+        result = pyail.get_version()
+        if 'errors' in result:
+            status_code, _ = result['errors']
+            print(f'AIL returned HTTP {status_code}')
+except AILAuthenticationError:
+    print('Check the API key and reverse proxy credentials.')
+except AILConnectionError:
+    print('Check connectivity and TLS settings.')
+except PyAILError as exc:
+    print(exc.message)
+```
+
+The following examples use an open `pyail` client.
 
 ### Feeding items to AIL
 
@@ -55,7 +131,8 @@ source_uuid = '<feeder UUID v4>'
 
 pyail.feed_json_item(data, metadata, source, source_uuid)
 ```
-### Import Crawler capture
+
+### Import a crawler capture
 
 ```python
 pyail.import_crawler_capture(capture={"last_redirected_url": "https://mywebsite.com", "html": "<html><body><h1>HELLO WORLD</h1></body></html>"})
@@ -85,8 +162,8 @@ pyail.export_chat_instance(
 )
 ```
 
-Exports stream directly to disk and overwrite existing files. A single chat is saved as `exports/<sanitized-chat-id>.json`. 
-An instance is saved under `exports/<sanitized-instance-uuid>/`, with `metadata.json` and one file per chat in `chats/`. `languages` 
+Exports stream directly to disk and overwrite existing files. A single chat is saved as `exports/<sanitized-chat-id>.json`.
+An instance is saved under `exports/<sanitized-instance-uuid>/`, with `metadata.json` and one file per chat in `chats/`. `languages`
 can be a comma-separated string or a sequence of language tags.
 
 ## Development

@@ -1,21 +1,24 @@
 PyAIL
 ======
 
-[![Python 3.6](https://img.shields.io/badge/python-3.6+-blue.svg)](https://www.python.org/downloads/release/python-360/)
+[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
 
 # PyAIL - Python library using the AIL Rest API
 
 PyAIL is a Python library to access [AIL](https://github.com/ail-project/ail-framework) platforms via their REST API.
 
-## Install from pip
+## Installation
 
-**It is strongly recommended to use a virtual environment**
+Add PyAIL to an existing [uv](https://docs.astral.sh/uv/) project with Python 3.8 or newer.
 
-If you want to know more about virtual environments, [python has you covered](https://docs.python.org/3/tutorial/venv.html)
-
-Install pyail:
 ```bash
-pip3 install pyail
+uv add pyail
+```
+
+You can also install PyAIL with pip in a virtual environment.
+
+```bash
+python -m pip install pyail
 ```
 
 ## Usage
@@ -94,6 +97,22 @@ Exports stream directly to disk and overwrite existing files. A single chat is s
 An instance is saved under `exports/<sanitized-instance-uuid>/`, with `metadata.json` and one file per chat in `chats/`. `languages` 
 can be a comma-separated string or a sequence of language tags.
 
+## Development
+
+[Install uv](https://docs.astral.sh/uv/getting-started/installation/), then run the
+following commands to create a virtual environment, test PyAIL and build the
+wheel and source distribution in `dist/`.
+
+```bash
+git clone https://github.com/ail-project/PyAIL.git
+cd PyAIL
+uv sync --locked
+uv run --locked pytest
+uv build
+```
+
+Use `uv add` for runtime dependencies and `uv add --dev` for development tools.
+Commit `pyproject.toml` and `uv.lock` together when changing dependencies.
 
 # License
 

@@ -3,23 +3,29 @@ name = "pyail"
 version = "0.0.19"
 description = "Python API for AIL"
 authors = [
-    {name="Aurelien Thirion (terrtia)", email="<aurelien.thirion@circl.lu>"}
+    { name = "Aurelien Thirion (terrtia)", email = "aurelien.thirion@circl.lu" },
 ]
-license = "BSD-2-Clause"
-
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 readme = "README.md"
+requires-python = ">=3.8,<4"
+dependencies = [
+    "requests>=2.23.0,<3",
+]
 
 [project.urls]
 repository = "https://github.com/ail-project/PyAIL"
 issues = "https://github.com/ail-project/PyAIL/issues"
 
-[tool.poetry.dependencies]
-python = "^3.8"
-requests = "^2.23.0"
-
-[poetry.group.dev.dependencies]
-pytest = "^5.2"
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
 
 [build-system]
-requires = ["poetry-core>=2.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["uv_build>=0.12.19,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+source-include = ["tests/**"]

@@ -9,16 +9,8 @@ PyAIL is a Python library to access [AIL](https://github.com/ail-project/ail-fra
 
 ## Installation
 
-Add PyAIL to an existing [uv](https://docs.astral.sh/uv/) project with Python 3.8 or newer.
-
 ```bash
-uv add pyail
-```
-
-You can also install PyAIL with pip in a virtual environment.
-
-```bash
-python -m pip install pyail
+pip install pyail
 ```
 
 ## Usage

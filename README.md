@@ -82,6 +82,7 @@ with PyAIL(ail_url, ail_key, auth=auth, ssl='/path/to/ca-bundle.pem') as pyail:
 ### Error handling
 
 All PyAIL exceptions inherit from `PyAILError` and can be imported from `pyail`.
+Catch `AILServerError` to handle all HTTP 4xx and 5xx responses.
 Use `exc.status_code` for the HTTP status when available and `exc.message` for
 a diagnostic that omits response content.
 
@@ -92,26 +93,21 @@ a diagnostic that omits response content.
 | Invalid object lookup arguments, investigation UUID or crawler domain type | `PyAILInvalidFormat` |
 | Network failure | `AILConnectionError` |
 | Timeout or TLS failure | `AILTimeoutError` or `AILSSLError`, both subclasses of `AILConnectionError` |
+| HTTP 400 after initialization | `AILBadRequestError` |
 | Invalid key format, HTTP 400 during the initial ping, or HTTP 401 | `AILAuthenticationError` |
 | HTTP 403, 404 or 429 | `AILPermissionError`, `AILNotFoundError` or `AILRateLimitError` |
-| Other HTTP errors, including 5xx | `AILServerError`, the base for the HTTP exceptions above |
+| Other HTTP 4xx and 5xx responses | `AILServerError` |
 | Invalid ping response, invalid JSON on success or a blocked redirect | `PyAILUnexpectedResponse` |
 
-The initial ping raises on every HTTP error. After construction, ordinary API
-calls preserve the existing return value for JSON 4xx responses. Check for
-`{"errors": (status_code, response_body)}` before using the result. The body may
-contain sensitive data. Non-JSON 4xx responses and all 5xx responses raise
-exceptions. Chat export helpers also raise on API errors.
-
 ```python
-from pyail import AILAuthenticationError, AILConnectionError, PyAILError
+from pyail import AILAuthenticationError, AILConnectionError, AILNotFoundError, PyAILError
 
 try:
     with PyAIL(ail_url, ail_key) as pyail:
-        result = pyail.get_version()
-        if 'errors' in result:
-            status_code, _ = result['errors']
-            print(f'AIL returned HTTP {status_code}')
+        try:
+            domain = pyail.get_object(gid='domain::example.org')
+        except AILNotFoundError:
+            print('Domain not found.')
 except AILAuthenticationError:
     print('Check the API key and reverse proxy credentials.')
 except AILConnectionError:

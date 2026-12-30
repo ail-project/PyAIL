@@ -132,8 +132,6 @@ class PyAIL:
         if status == 400:
             # AIL rejects malformed tokens on this parameterless endpoint with HTTP 400.
             raise AILAuthenticationError('AIL rejected the API key (HTTP 400).', status)
-        if status >= 400:
-            raise AILServerError.from_status(status)
         result = self._parse_json(response)
         if (status != 200 or not isinstance(result, dict) or result.get('status') != 'pong'
                 or 'errors' in result or 'error' in result):
@@ -706,25 +704,19 @@ class PyAIL:
 
     @staticmethod
     def _parse_json(response):
+        if response.status_code >= 400:
+            raise AILServerError.from_status(response.status_code)
         try:
             return response.json()
         except ValueError:
-            if response.status_code >= 400:
-                raise AILServerError.from_status(response.status_code) from None
             raise PyAILUnexpectedResponse('Expected a JSON response from AIL.', response.status_code) from None
 
     def _check_json_response(self, response):
-        status = response.status_code
-        if status >= 500:
-            raise AILServerError.from_status(status)
         result = self._parse_json(response)
-        if status >= 400:
-            # Existing callers inspect these API errors directly.
-            return {'errors': (status, result)}
         if isinstance(result, dict) and result.get('response') is not None:
             result = result['response']
         if not isinstance(result, (dict, list)):
-            raise PyAILUnexpectedResponse('Expected a JSON object or array from AIL.', status)
+            raise PyAILUnexpectedResponse('Expected a JSON object or array from AIL.', response.status_code)
         return result
 
     def _prepare_request(self, request_type, url, data=None, params=None, output_type='json'):

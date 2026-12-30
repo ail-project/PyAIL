@@ -2,95 +2,141 @@
 
 import json
 import logging
-import requests
 import shutil
 import sys
 import time
-import traceback
 
-from datetime import date, datetime
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
-from . import __version__, everything_broken
+import requests
+
+from . import __version__
 from .chat import append_messages, chat_export_filename, chat_query_params, languages_for_json, parse_chat_discovery_page, parse_chat_page, raise_chat_api_error
 from .core import dump_json_value, encode_and_compress_data, get_data_sha256, sanitize_export_name, write_json, ail_json_default
-from .exceptions import AILServerError, PyAILError, MissingDependency, NoURL, NoKey, PyAILInvalidFormat, PyAILNotImplementedYet, PyAILUnexpectedResponse, PyAILEmptyResponse
+from .exceptions import (
+    AILAuthenticationError, AILConnectionError, AILInvalidURL, AILServerError,
+    AILSSLError, AILTimeoutError, NoKey, NoURL, PyAILError, PyAILUnexpectedResponse,
+)
 
 logger = logging.getLogger('pyail')
 
-# class AbstractAIL
 
-# class Investigation:
-#     def __init__(self, investigation_uuid):
-#         self.uuid = investigation_uuid
-#
-#
-# class AILObject:
-#     def __init__(self, obj_type, obj_subtype, obj_id):
-#         self.type = obj_type
-#         self.subtype = obj_subtype
-#         self.id = obj_id
-#
-#         # first_seen
-#         # last_seen
-#
-#     # def add_tag(self, tag):
+def _validate_url(url):
+    if url is None or (isinstance(url, str) and not url.strip()):
+        raise NoURL('Please provide the URL of your AIL instance.')
+    if not isinstance(url, str) or not url.isprintable() or any(c.isspace() for c in url):
+        raise AILInvalidURL('Invalid AIL URL.')
+    try:
+        parts = urlsplit(url)
+        if (parts.scheme not in ('http', 'https') or not parts.hostname
+                or parts.port == 0 or parts.netloc.endswith(':') or parts.username is not None
+                or any(c in url for c in ('?', '#', '\\'))):
+            raise AILInvalidURL('Expected an HTTP or HTTPS base URL without credentials, query or fragment.')
+    except ValueError:
+        raise AILInvalidURL('Invalid AIL hostname or port.') from None
+    return url.rstrip('/') + '/'
+
+
+class _AILSession(requests.Session):
+    def resolve_redirects(self, resp, req, **kwargs):
+        try:
+            yield from super().resolve_redirects(resp, req, **kwargs)
+        except ValueError:
+            # URL parsing errors can include the server's Location header.
+            resp.close()
+            raise PyAILUnexpectedResponse('Invalid AIL redirect.', resp.status_code) from None
+
+    def rebuild_auth(self, prepared_request, response):
+        """Keep both auth headers on the same origin only, including for 307/308 POSTs."""
+        target = urlsplit(prepared_request.url)
+        if (target.username is not None or target.scheme != urlsplit(response.url).scheme
+                or self.should_strip_auth(response.url, prepared_request.url)):
+            raise PyAILUnexpectedResponse('Refusing a cross-origin AIL redirect.', response.status_code)
 
 
 class PyAIL:
-    """Python API for AIL
+    """Python API for AIL. Construction verifies the connection with an authenticated ping.
 
-    :param url: URL of the AIL instance you want to connect to
-    :param key: API key of the user you want to use
-    :param ssl: can be True or False (to check or to not check the validity of the certificate. Or a CA_BUNDLE in case of self signed or other certificate (the concatenation of all the *.crt of the chain)
-    :param debug: Write all the debug information to stderr
-    :param api_version: Version of the API used (only the v1 is currently available)
-    :param proxies: Proxy dict as describes here: http://docs.python-requests.org/en/master/user/advanced/#proxies
-    :param cert: Client certificate, as described there: http://docs.python-requests.org/en/master/user/advanced/#client-side-certificates
-    :param auth: The auth parameter is passed directly to requests, as described here: http://docs.python-requests.org/en/master/user/authentication/
-    :param tool: The software using PyAIL (string), used to set a unique user-agent
-    :param timeout: Timeout as described here: https://requests.readthedocs.io/en/master/user/advanced/#timeouts
+    :param url: HTTP or HTTPS base URL of the AIL instance.
+    :param key: AIL API key.
+    :param ssl: Verify TLS certificates by default, or pass a CA bundle path.
+    :param debug: Log the HTTP method, status and elapsed time.
+    :param api_version: API version (currently v1).
+    :param proxies: Proxy settings for Requests.
+    :param cert: Client certificate for Requests.
+    :param auth: Reverse proxy authentication for Requests.
+    :param tool: Software using PyAIL, included in the user agent.
+    :param timeout: Timeout in seconds, a (connect, read) pair or None.
+    :param allow_redirects: Follow same-origin redirects when enabled.
     """
 
-    def __init__(self, url, key, ssl=True, debug=False, api_version='v1', proxies={}, cert=None, auth=None, tool=None, timeout=None):
-        if not url:
-            raise NoURL('Please provide the URL of your AIL instance.')
-        if not key:
+    def __init__(self, url, key, ssl=True, debug=False, api_version='v1', proxies=None,
+                 cert=None, auth=None, tool=None, timeout=(5, 30), allow_redirects=False):
+        self.root_url = _validate_url(url)
+        if key is None or (isinstance(key, str) and not key.strip()):
             raise NoKey('Please provide your authorization key.')
+        if not isinstance(key, str) or not all('!' <= c <= '~' for c in key):
+            raise AILAuthenticationError('Invalid AIL API key format.')
 
-        self.root_url = url.rstrip('/') + '/'
         self.key = key
         self.ssl = ssl
         self.api_version = api_version
-        self.proxies = proxies
+        self.proxies = dict(proxies or {})
         self.cert = cert
         self.auth = auth
         self.tool = tool
         self.timeout = timeout
+        self.allow_redirects = allow_redirects
         self.api_key_header = 'X-AIL-AUTH' if auth else 'Authorization'
 
+        self._logger = logger
         if debug:
-            logger.setLevel(logging.DEBUG)
-            logger.info('To configure logging in your script, leave it to None and use the following: import logging; logging.getLogger(\'pyail\').setLevel(logging.DEBUG)')
+            self._logger = logger.getChild('debug')
+            self._logger.setLevel(logging.DEBUG)
 
-        if not self.ssl:
-            from requests.packages.urllib3.exceptions import InsecureRequestWarning
-            requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
+        user_agent = f'PyAIL {__version__} - Python {sys.version_info.major}.{sys.version_info.minor}'
+        if self.tool:
+            user_agent += f' - {self.tool}'
 
+        self.__session = _AILSession()
+        self._closed = False
         try:
-            # Make sure the AIL instance is working and the URL is valid
-            # # TODO: check version compatibility
+            self.__session.headers.update({'User-Agent': user_agent, self.api_key_header: key})
+            self.__session.auth = auth
+            self._validate_connection()
+        except BaseException:
+            self.close()
+            raise
 
-            self.ping()
+    def close(self):
+        """Release pooled connections. Closing an already closed client is safe."""
+        if not self._closed:
+            self.__session.close()
+            self._closed = True
 
-        except Exception as e:
-            if debug:
-                traceback.print_exc()
-            raise PyAILError(f'Unable to connect to AIL ({self.root_url}). Please make sure the API key and the URL are correct (https is required): {e}')
+    def __enter__(self):
+        return self
 
-    # # TODO: verify version compatibility between AIL and pyAIL
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+
+    def _request_ping(self):
+        return self._prepare_request('GET', f'api/{self.api_version}/ping')
+
+    def _validate_connection(self):
+        response = self._request_ping()
+        status = response.status_code
+        if status == 400:
+            # AIL rejects malformed tokens on this parameterless endpoint with HTTP 400.
+            raise AILAuthenticationError('AIL rejected the API key (HTTP 400).', status)
+        if status >= 400:
+            raise AILServerError.from_status(status)
+        result = self._parse_json(response)
+        if (status != 200 or not isinstance(result, dict) or result.get('status') != 'pong'
+                or 'errors' in result or 'error' in result):
+            raise PyAILUnexpectedResponse('Expected an AIL ping response with status "pong".', status)
 
     #### AIL Server ####
 
@@ -99,8 +145,7 @@ class PyAIL:
         return self.ping()
 
     def ping(self):
-        response = self._prepare_request('GET', f'api/{self.api_version}/ping')
-        return self._check_json_response(response)
+        return self._check_json_response(self._request_ping())
 
     def get_uuid(self):
         response = self._prepare_request('GET', f'api/{self.api_version}/uuid')
@@ -466,8 +511,8 @@ class PyAIL:
             raise_chat_api_error(response)
             try:
                 chats.extend(response['chats'])
-            except (KeyError, TypeError) as error:
-                raise PyAILUnexpectedResponse('Invalid chat discovery response.') from error
+            except (KeyError, TypeError):
+                raise PyAILUnexpectedResponse('Invalid chat discovery response.') from None
         return chats, instance
 
     ## -- Chats -- ##
@@ -626,91 +671,73 @@ class PyAIL:
 
     ## Internal methods ###
 
-    def _check_json_response(self, response):
-        r = self._check_response(response, expect_json=True)
-        if isinstance(r, (dict, list)):
-            return r
-        else:
-            raise PyAILUnexpectedResponse('Invalid JSON received.')
-
-
-    def _check_response(self, response, expect_json=False):
-        """Check if the response from the server is not an unexpected error"""
-        if response.status_code >= 500:
-            logger.critical(everything_broken.format(response.request.headers, response.request.body, response.text))
-            raise AILServerError(f'Error code 500:\n{response.text}')
-
-        if 400 <= response.status_code < 500:
-            # The server returns a json message with the error details
-            try:
-                error_message = response.json()
-            except Exception:
-                raise AILServerError(f'Error code {response.status_code}:\n{response.text}')
-
-            logger.error(f'Something went wrong ({response.status_code}): {error_message}')
-            return {'errors': (response.status_code, error_message)}
-
-        # At this point, we had no error.
-
+    @staticmethod
+    def _parse_json(response):
         try:
-            response_json = response.json()
-            if logger.isEnabledFor(logging.DEBUG):
-                logger.debug(response_json)
-            if isinstance(response_json, dict) and response_json.get('response') is not None:
-                # Cleanup.
-                response_json = response_json['response']
-            return response_json
-        except Exception:
-            if logger.isEnabledFor(logging.DEBUG):
-                logger.debug(response.text)
-            if expect_json:
-                raise PyAILUnexpectedResponse(f'Unexpected response from server: {response.text}')
-            if not response.content:
-                # Empty response
-                logger.error('Got an empty response.')
-                return {'errors': 'The response is empty.'}
-            return response.text
+            return response.json()
+        except ValueError:
+            if response.status_code >= 400:
+                raise AILServerError.from_status(response.status_code) from None
+            raise PyAILUnexpectedResponse('Expected a JSON response from AIL.', response.status_code) from None
 
-    def _prepare_request(self, request_type, url, data={}, params={}, output_type='json'):
-        '''Prepare a request for python-requests'''
-        url = urljoin(self.root_url, url)
-        if data == {} or isinstance(data, str):
-            d = data
-        elif data:
-            if not isinstance(data, str):  # Else, we already have a text blob to send
-                if isinstance(data, dict):  # Else, we can directly json encode.
-                    # Remove None values.
-                    data = {k: v for k, v in data.items() if v is not None}
-                d = json.dumps(data, default=ail_json_default)
+    def _check_json_response(self, response):
+        status = response.status_code
+        if status >= 500:
+            raise AILServerError.from_status(status)
+        result = self._parse_json(response)
+        if status >= 400:
+            # Existing callers inspect these API errors directly.
+            return {'errors': (status, result)}
+        if isinstance(result, dict) and result.get('response') is not None:
+            result = result['response']
+        if not isinstance(result, (dict, list)):
+            raise PyAILUnexpectedResponse('Expected a JSON object or array from AIL.', status)
+        return result
 
-        if logger.isEnabledFor(logging.DEBUG):
-            logger.debug(f'{request_type} - {url}')
-            if d is not None:
-                logger.debug(d)
+    def _prepare_request(self, request_type, url, data=None, params=None, output_type='json'):
+        if self._closed:
+            raise PyAILError('The PyAIL client is closed.')
 
-        req = requests.Request(request_type, url, data=d, params=params)
-        with requests.Session() as s:
-            user_agent = f'PyAIL {__version__} - Python {".".join(str(x) for x in sys.version_info[:2])}'
-            if self.tool:
-                user_agent = f'{user_agent} - {self.tool}'
-            req.auth = self.auth
-            prepped = s.prepare_request(req)
-            headers = {self.api_key_header: self.key,
-                 'Accept': f'application/{output_type}',
-                 'content-type': f'application/{output_type}',
-                 'User-Agent': user_agent}
-            prepped.headers.update(headers)
-            if logger.isEnabledFor(logging.DEBUG):
-                safe_headers = dict(prepped.headers)
-                for header in ('Authorization', self.api_key_header):
-                    if header in safe_headers:
-                        safe_headers[header] = '<redacted>'
-                logger.debug(safe_headers)
-            settings = s.merge_environment_settings(req.url, proxies=self.proxies or {}, stream=None, verify=self.ssl, cert=self.cert)
-            return s.send(prepped, timeout=self.timeout, **settings)
+        if isinstance(data, dict):
+            data = {k: v for k, v in data.items() if v is not None}
+        if data is not None and not isinstance(data, str):
+            data = json.dumps(data, default=ail_json_default)
+
+        headers = {'Accept': f'application/{output_type}', 'Content-Type': f'application/{output_type}'}
+        request = requests.Request(request_type, urljoin(self.root_url, url), data=data, params=params, headers=headers)
+        start = time.monotonic() if self._logger.isEnabledFor(logging.DEBUG) else None
+        try:
+            prepared = self.__session.prepare_request(request)
+            # Requests can replace Authorization with credentials from .netrc.
+            prepared.headers[self.api_key_header] = self.key
+            settings = self.__session.merge_environment_settings(
+                prepared.url, proxies=self.proxies.copy(), stream=None, verify=self.ssl, cert=self.cert,
+            )
+            response = self.__session.send(
+                prepared, timeout=self.timeout, allow_redirects=self.allow_redirects, **settings,
+            )
+        except requests.Timeout:
+            raise AILTimeoutError('The AIL request timed out.') from None
+        except requests.exceptions.SSLError:
+            raise AILSSLError('TLS verification or negotiation with AIL failed.') from None
+        except (requests.exceptions.InvalidURL, requests.exceptions.InvalidSchema, requests.exceptions.MissingSchema):
+            raise AILInvalidURL('Invalid AIL URL.') from None
+        except requests.TooManyRedirects:
+            raise PyAILUnexpectedResponse('Too many AIL redirects.') from None
+        except requests.RequestException:
+            raise AILConnectionError('Unable to complete the AIL request.') from None
+        except OSError:
+            # Requests raises OSError for missing CA bundles and client certificates.
+            raise AILSSLError('Unable to load the TLS certificate or CA bundle.') from None
+
+        if start is not None:
+            self._logger.debug('%s HTTP %d in %.3f s', request_type, response.status_code, time.monotonic() - start)
+        if 300 <= response.status_code < 400:
+            raise PyAILUnexpectedResponse('Unexpected redirect from AIL.', response.status_code)
+        return response
 
     def __repr__(self):
-        return f'<{self.__class__.__name__}(url={self.root_url})'
+        return f'<{self.__class__.__name__}()>'
 
     #################################################################################
     #################################################################################

@@ -16,19 +16,10 @@ logger.addHandler(default_handler)
 logger.setLevel(logging.WARNING)
 
 
-everything_broken = '''Unknown error: the response is not in JSON.
-Something is broken server-side, please send us everything that follows (careful with the auth key):
-Request headers:
-{}
-Request body:
-{}
-Response (if any):
-{}'''
-
-
-try:
-    from .exceptions import PyAILError, MissingDependency, NoURL, NoKey, PyAILInvalidFormat, AILServerError, PyAILNotImplementedYet, PyAILUnexpectedResponse, PyAILEmptyResponse
-    from .api import PyAIL
-    logger.debug('pyail loaded properly')
-except ImportError as e:
-    logger.warning('Unable to load pyail properly: {}'.format(e))
+from .exceptions import (
+    AILAuthenticationError, AILConnectionError, AILInvalidURL, AILNotFoundError,
+    AILPermissionError, AILRateLimitError, AILServerError, AILSSLError,
+    AILTimeoutError, MissingDependency, NoKey, NoURL, PyAILEmptyResponse,
+    PyAILError, PyAILInvalidFormat, PyAILNotImplementedYet, PyAILUnexpectedResponse,
+)
+from .api import PyAIL

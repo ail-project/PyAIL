@@ -89,6 +89,7 @@ a diagnostic that omits response content.
 | --- | --- |
 | Missing URL or key | `NoURL` or `NoKey` |
 | Invalid base URL | `AILInvalidURL` |
+| Invalid object lookup arguments, investigation UUID or crawler domain type | `PyAILInvalidFormat` |
 | Network failure | `AILConnectionError` |
 | Timeout or TLS failure | `AILTimeoutError` or `AILSSLError`, both subclasses of `AILConnectionError` |
 | Invalid key format, HTTP 400 during the initial ping, or HTTP 401 | `AILAuthenticationError` |
@@ -120,6 +121,42 @@ except PyAILError as exc:
 ```
 
 The following examples use an open `pyail` client.
+
+### Look up an object
+
+Pass a global ID (`type:subtype:id`) or supply the fields separately. A type
+without a subtype uses two consecutive colons in its global ID.
+
+```python
+domain_by_gid = pyail.get_object(gid='domain::example.org')
+domain_by_fields = pyail.get_object(object_type='domain', object_id='example.org')
+
+instance_uuid = '<chat instance UUID>'
+chat = pyail.get_object(object_type='chat', subtype=instance_uuid, object_id='42')
+```
+
+The response can include raw content and parent object data. Select the fields
+you need before sharing it.
+
+### Retrieve an investigation
+
+Use a Python `uuid.UUID` or a UUID string with or without hyphens. The response
+includes the investigation's object references when the account has access.
+
+```python
+investigation = pyail.get_investigation('92de1b90-cc2e-40d1-942e-fd490ab24888')
+```
+
+### Read crawler statistics
+
+Omit `domain_type` for all networks or choose `web`, `onion` or `i2p`. Each
+network reports its current `queue` size and today's `up`, `down` and `crawled`
+counts.
+
+```python
+stats = pyail.get_crawler_stats()
+onion_stats = pyail.get_crawler_stats(domain_type='onion')
+```
 
 ### Feeding items to AIL
 

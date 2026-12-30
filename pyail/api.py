@@ -8,7 +8,7 @@ import time
 
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import requests
 
@@ -17,7 +17,8 @@ from .chat import append_messages, chat_export_filename, chat_query_params, lang
 from .core import dump_json_value, encode_and_compress_data, get_data_sha256, sanitize_export_name, write_json, ail_json_default
 from .exceptions import (
     AILAuthenticationError, AILConnectionError, AILInvalidURL, AILServerError,
-    AILSSLError, AILTimeoutError, NoKey, NoURL, PyAILError, PyAILUnexpectedResponse,
+    AILSSLError, AILTimeoutError, NoKey, NoURL, PyAILError, PyAILInvalidFormat,
+    PyAILUnexpectedResponse,
 )
 
 logger = logging.getLogger('pyail')
@@ -518,25 +519,46 @@ class PyAIL:
     ## -- Chats -- ##
     ## -- AIL Server -- ##
 
-    #### AIL Object ####  # TODO get meta/object fields description
-
-    # def exists_object(self, object_type, object_subtype, object_id):
-    #     pass
-    #
-    # def get_object(self, object_type, object_subtype, object_id):
-    #     pass
-
-    ## -- AIL Object -- ##
-
     #### AIL Object ####
 
-    ## -- Investigation -- ##
-    #
-    # def get_investigations(self):
-    #     pass
-    #
-    # def get_investigation(self, investigation_uuid):
-    #     pass
+    def get_object(self, gid=None, *, object_type=None, object_id=None, subtype=None):
+        """Get an AIL object by global ID or by its separate fields.
+
+        :param gid: Global ID in the form ``type:subtype:id``, e.g. ``domain::example.org``.
+        :param object_type: Object type, required when using separate fields.
+        :param object_id: Object identifier, required when using separate fields.
+        :param subtype: Optional object subtype.
+        :return: The full object response, which may include raw content.
+        """
+        if gid is not None:
+            if any(value is not None for value in (object_type, object_id, subtype)):
+                raise PyAILInvalidFormat('Use either gid or the separate object fields.')
+            parts = gid.split(':', 2) if isinstance(gid, str) else []
+            if len(parts) != 3 or not parts[0].strip() or not parts[2].strip():
+                raise PyAILInvalidFormat('Expected a global ID in the form type:subtype:id.')
+            params = {'gid': gid}
+        else:
+            if not all(isinstance(value, str) and value.strip() for value in (object_type, object_id)):
+                raise PyAILInvalidFormat('Provide gid or both object_type and object_id.')
+            if subtype is not None and not isinstance(subtype, str):
+                raise PyAILInvalidFormat('The object subtype must be a string.')
+            params = {'type': object_type, 'id': object_id, 'subtype': subtype}
+        response = self._prepare_request('GET', f'api/{self.api_version}/object', params=params)
+        return self._check_json_response(response)
+
+    #### Investigations ####
+
+    def get_investigation(self, investigation_uuid):
+        """Get an investigation and its object references.
+
+        :param investigation_uuid: A UUID instance or a UUID string with or without hyphens.
+        """
+        try:
+            identifier = UUID(str(investigation_uuid)).hex
+        except ValueError:
+            raise PyAILInvalidFormat('Provide a valid investigation UUID.') from None
+        response = self._prepare_request('GET', f'api/{self.api_version}/investigation/{identifier}')
+        return self._check_json_response(response)
 
     ## BEGIN Feed AIL ##
     def feed_json_item(self, data, meta, source, source_uuid, data_sha256=None, default_encoding='UTF-8'):
@@ -556,8 +578,19 @@ class PyAIL:
 
     # feed json file  -------------------
 
-    # # TODO: return task uuid + add check status
     # Crawler #
+    def get_crawler_stats(self, domain_type=None):
+        """Get queue sizes and today's up, down and crawled counts by network.
+
+        :param domain_type: Filter by ``web``, ``onion`` or ``i2p``. Omit for all networks.
+        """
+        if domain_type not in (None, 'web', 'onion', 'i2p'):
+            raise PyAILInvalidFormat('Expected web, onion or i2p as the crawler domain type.')
+        params = {'domain_type': domain_type}
+        response = self._prepare_request('GET', f'api/{self.api_version}/crawler/stats', params=params)
+        return self._check_json_response(response)
+
+    # # TODO: return task uuid + add check status
     def crawl_url(self, url, har=True, screenshot=True, depth_limit=1, frequency=None, cookiejar=None, proxy='force_tor'):
         dict_to_send = {}
         dict_to_send['url'] = url

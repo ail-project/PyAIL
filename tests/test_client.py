@@ -4,6 +4,7 @@ import traceback
 from datetime import date
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 import pytest
 import requests
@@ -12,13 +13,14 @@ from requests.auth import HTTPBasicAuth
 from pyail import (
     AILAuthenticationError, AILConnectionError, AILInvalidURL, AILNotFoundError,
     AILPermissionError, AILRateLimitError, AILServerError, AILSSLError,
-    AILTimeoutError, NoKey, NoURL, PyAIL, PyAILError, PyAILUnexpectedResponse,
+    AILTimeoutError, NoKey, NoURL, PyAIL, PyAILError, PyAILInvalidFormat, PyAILUnexpectedResponse,
 )
 from pyail.chat import parse_chat_page, raise_chat_api_error
 
 URL = 'https://ail.example.org/ail'
 KEY = 'private-api-key'
 PONG = {'status': 'pong'}
+INVESTIGATION = UUID('92de1b90-cc2e-40d1-942e-fd490ab24888')
 
 
 def response(status=200, body=PONG, **headers):
@@ -230,6 +232,82 @@ def test_explicit_insecure_tls_does_not_disable_warnings(send):
         with PyAIL(URL, KEY, ssl=False):
             assert send.call_args.kwargs['verify'] is False
         disable_warnings.assert_not_called()
+
+
+@pytest.mark.parametrize(('fields', 'expected'), [
+    ({'gid': 'domain::example.org'}, {'gid': ['domain::example.org']}),
+    ({'gid': 'item::dir/test:1?a=b&c+#'}, {'gid': ['item::dir/test:1?a=b&c+#']}),
+    ({'object_type': 'domain', 'object_id': 'example.org'}, {'type': ['domain'], 'id': ['example.org']}),
+    ({'object_type': 'chat', 'object_id': '42', 'subtype': 'instance'},
+     {'type': ['chat'], 'id': ['42'], 'subtype': ['instance']}),
+])
+def test_get_object(send, fields, expected):
+    payload = {'tags': ['sample'], 'content': 'text', 'parent_meta': {'id': 'parent'}}
+    send.side_effect = [response(), response(body=payload)]
+    with PyAIL(URL, KEY) as ail:
+        assert ail.get_object(**fields) == payload
+    request = send.call_args.args[1]
+    assert request.method == 'GET'
+    assert request.url.split('?')[0] == f'{URL}/api/v1/object'
+    assert parse_qs(urlsplit(request.url).query, keep_blank_values=True) == expected
+
+
+@pytest.mark.parametrize('identifier', [INVESTIGATION, str(INVESTIGATION), INVESTIGATION.hex.upper()])
+def test_get_investigation(send, identifier):
+    payload = {'uuid': INVESTIGATION.hex, 'objects': [{'type': 'domain', 'id': 'example.org'}]}
+    send.side_effect = [response(), response(body=payload)]
+    with PyAIL(URL, KEY) as ail:
+        assert ail.get_investigation(identifier) == payload
+    request = send.call_args.args[1]
+    assert request.method == 'GET'
+    assert request.url == f'{URL}/api/v1/investigation/{INVESTIGATION.hex}'
+
+
+@pytest.mark.parametrize('domain_type', [None, 'web', 'onion', 'i2p'])
+def test_get_crawler_stats(send, domain_type):
+    networks = [domain_type] if domain_type else ['web', 'onion', 'i2p']
+    payload = {network: {'queue': 1, 'up': 2, 'down': 3, 'crawled': 5} for network in networks}
+    send.side_effect = [response(), response(body=payload)]
+    with PyAIL(URL, KEY) as ail:
+        assert ail.get_crawler_stats(domain_type=domain_type) == payload
+    request = send.call_args.args[1]
+    assert request.method == 'GET'
+    query = f'?domain_type={domain_type}' if domain_type else ''
+    assert request.url == f'{URL}/api/v1/crawler/stats{query}'
+
+
+@pytest.mark.parametrize(('method', 'params'), [
+    ('get_object', {}),
+    ('get_object', {'gid': 'domain::example.org', 'subtype': 'extra'}),
+    ('get_object', {'gid': 'domain:missing'}),
+    ('get_object', {'gid': '::example.org'}),
+    ('get_object', {'gid': 'domain::'}),
+    ('get_object', {'gid': 42}),
+    ('get_object', {'object_type': 'domain'}),
+    ('get_object', {'object_id': 'example.org'}),
+    ('get_object', {'object_type': 'domain', 'object_id': '  '}),
+    ('get_object', {'object_type': 'chat', 'object_id': '42', 'subtype': ['a', 'b']}),
+    ('get_investigation', {'investigation_uuid': '../version'}),
+    ('get_investigation', {'investigation_uuid': None}),
+    ('get_crawler_stats', {'domain_type': 'invalid'}),
+])
+def test_invalid_lookup_skips_request(send, method, params):
+    with PyAIL(URL, KEY) as ail:
+        with pytest.raises(PyAILInvalidFormat):
+            getattr(ail, method)(**params)
+    send.assert_called_once()  # Initial ping only.
+
+
+@pytest.mark.parametrize(('method', 'params', 'status'), [
+    ('get_object', {'gid': 'domain::example.org'}, 404),
+    ('get_investigation', {'investigation_uuid': INVESTIGATION}, 403),
+    ('get_crawler_stats', {}, 429),
+])
+def test_lookup_preserves_json_errors(send, method, params, status):
+    payload = {'status': 'error', 'reason': 'API detail'}
+    send.side_effect = [response(), response(status, payload)]
+    with PyAIL(URL, KEY) as ail:
+        assert getattr(ail, method)(**params) == {'errors': (status, payload)}
 
 
 def test_post_serialization(send):

@@ -180,6 +180,16 @@ def test_clients_are_independent(send):
         assert send.call_args.args[1].headers['Authorization'] == KEY
 
 
+def test_request_timing_follows_logging_level(send, caplog):
+    with patch('pyail.api.time') as clock, caplog.at_level(logging.WARNING, logger='pyail'):
+        with PyAIL(URL, KEY) as ail:
+            clock.monotonic.assert_not_called()
+            clock.monotonic.side_effect = [0.0, 0.125]
+            with caplog.at_level(logging.DEBUG, logger='pyail'):
+                ail.get_version()
+            assert 'GET HTTP 200 in 0.125 s' in caplog.text
+
+
 def test_debug_does_not_change_other_clients(send, caplog):
     with caplog.at_level(logging.WARNING, logger='pyail'):
         caplog.handler.setLevel(logging.DEBUG)

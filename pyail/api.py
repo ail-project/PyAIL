@@ -705,7 +705,7 @@ class PyAIL:
 
         headers = {'Accept': f'application/{output_type}', 'Content-Type': f'application/{output_type}'}
         request = requests.Request(request_type, urljoin(self.root_url, url), data=data, params=params, headers=headers)
-        start = time.monotonic()
+        start = time.monotonic() if self._logger.isEnabledFor(logging.DEBUG) else None
         try:
             prepared = self.__session.prepare_request(request)
             # Requests can replace Authorization with credentials from .netrc.
@@ -730,7 +730,8 @@ class PyAIL:
             # Requests raises OSError for missing CA bundles and client certificates.
             raise AILSSLError('Unable to load the TLS certificate or CA bundle.') from None
 
-        self._logger.debug('%s HTTP %d in %.3f s', request_type, response.status_code, time.monotonic() - start)
+        if start is not None:
+            self._logger.debug('%s HTTP %d in %.3f s', request_type, response.status_code, time.monotonic() - start)
         if 300 <= response.status_code < 400:
             raise PyAILUnexpectedResponse('Unexpected redirect from AIL.', response.status_code)
         return response

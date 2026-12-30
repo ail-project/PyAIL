@@ -11,6 +11,9 @@ from enum import Enum
 from hashlib import sha256
 from uuid import UUID
 
+from .exceptions import PyAILInvalidFormat
+
+
 # # TODO: add exception
 def encode_and_compress_data(data):
     if not isinstance(data, bytes):
@@ -26,17 +29,18 @@ def get_data_sha256(data):
     m.update(data)
     return m.hexdigest()
 
-# # TODO: ADD NEW AIL OBJECT
+
 def ail_json_default(obj):
-    # datetime
+    """Convert supported Python values for JSON requests and exports."""
     if isinstance(obj, (datetime, date)):
         return obj.isoformat()
-    # ENUM
-    elif isinstance(obj, Enum):
+    if isinstance(obj, Enum):
         return obj.value
-    # UUID
-    elif isinstance(obj, UUID):
+    if isinstance(obj, UUID):
         return str(obj)
+    if isinstance(obj, (set, frozenset)):
+        return list(obj)
+    raise PyAILInvalidFormat(f'Unsupported JSON type: {type(obj).__name__}')
 
 
 def sanitize_export_name(value, fallback):

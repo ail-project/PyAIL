@@ -330,6 +330,25 @@ def test_post_serialization(send):
         assert send.call_args.args[1].body == '{"raw": true}'
 
 
+@pytest.mark.parametrize('collection', [set, frozenset])
+def test_feed_serializes_sets_as_arrays(send, collection):
+    meta = {'categories': collection(['malware', 'phishing']), 'empty': collection(), 'optional': None}
+    with PyAIL(URL, KEY) as ail:
+        ail.feed_json_item('item', meta, 'test', 'uuid')
+    sent = json.loads(send.call_args.args[1].body)['meta']
+    assert sorted(sent['categories']) == ['malware', 'phishing']
+    assert sent['empty'] == []
+    assert sent['optional'] is None
+
+
+def test_feed_rejects_unsupported_metadata_before_post(send):
+    with PyAIL(URL, KEY) as ail:
+        with pytest.raises(PyAILInvalidFormat, match='bytes') as failure:
+            ail.feed_json_item('item', {'nested': [b'private-value']}, 'test', 'uuid')
+    assert 'private-value' not in str(failure.value)
+    send.assert_called_once()  # Initial ping only.
+
+
 @pytest.mark.parametrize(('status', 'error'), [
     (400, AILBadRequestError), (401, AILAuthenticationError), (403, AILPermissionError),
     (404, AILNotFoundError), (422, AILServerError), (429, AILRateLimitError),

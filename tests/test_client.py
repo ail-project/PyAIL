@@ -11,11 +11,11 @@ import requests
 from requests.auth import HTTPBasicAuth
 
 from pyail import (
-    AILAuthenticationError, AILConnectionError, AILInvalidURL, AILNotFoundError,
+    AILAuthenticationError, AILBadRequestError, AILConnectionError, AILInvalidURL, AILNotFoundError,
     AILPermissionError, AILRateLimitError, AILServerError, AILSSLError,
     AILTimeoutError, NoKey, NoURL, PyAIL, PyAILError, PyAILInvalidFormat, PyAILUnexpectedResponse,
 )
-from pyail.chat import parse_chat_page, raise_chat_api_error
+from pyail.chat import parse_chat_page
 
 URL = 'https://ail.example.org/ail'
 KEY = 'private-api-key'
@@ -298,16 +298,25 @@ def test_invalid_lookup_skips_request(send, method, params):
     send.assert_called_once()  # Initial ping only.
 
 
-@pytest.mark.parametrize(('method', 'params', 'status'), [
-    ('get_object', {'gid': 'domain::example.org'}, 404),
-    ('get_investigation', {'investigation_uuid': INVESTIGATION}, 403),
-    ('get_crawler_stats', {}, 429),
+@pytest.mark.parametrize(('method', 'params', 'status', 'error'), [
+    ('get_object', {'gid': 'domain::example.org'}, 404, AILNotFoundError),
+    ('get_investigation', {'investigation_uuid': INVESTIGATION}, 403, AILPermissionError),
+    ('get_crawler_stats', {}, 429, AILRateLimitError),
+    ('get_chat_instances', {}, 401, AILAuthenticationError),
+    ('feed_json_item', {'data': 'item', 'meta': {}, 'source': 'test', 'source_uuid': 'uuid'}, 403, AILPermissionError),
+    ('create_user', {'org_uuid': 'org', 'user_id': 'invalid', 'role': 'user'}, 400, AILBadRequestError),
+    ('crawl_url', {'url': 'https://example.org'}, 400, AILBadRequestError),
+    ('add_crawler_capture', {'task_uuid': 'task', 'capture_uuid': 'capture', 'url': 'https://example.org'},
+     400, AILBadRequestError),
 ])
-def test_lookup_preserves_json_errors(send, method, params, status):
-    payload = {'status': 'error', 'reason': 'API detail'}
-    send.side_effect = [response(), response(status, payload)]
+def test_api_methods_raise_on_json_errors(send, method, params, status, error):
+    send.side_effect = [response(), response(status, {'status': 'error', 'reason': KEY}), response()]
     with PyAIL(URL, KEY) as ail:
-        assert getattr(ail, method)(**params) == {'errors': (status, payload)}
+        with pytest.raises(error) as failure:
+            getattr(ail, method)(**params)
+        assert failure.value.status_code == status
+        assert KEY not in failure.value.message
+        assert ail.ping() == PONG
 
 
 def test_post_serialization(send):
@@ -321,28 +330,40 @@ def test_post_serialization(send):
         assert send.call_args.args[1].body == '{"raw": true}'
 
 
-@pytest.mark.parametrize('status', [400, 401, 403, 404, 429])
-def test_preserves_json_client_errors_after_init(send, status):
-    payload = {'reason': 'API detail'}
-    send.side_effect = [response(), response(status, payload), response(status, payload)]
-    with PyAIL(URL, KEY) as ail:
-        assert ail.get_version() == {'errors': (status, payload)}
-        assert ail.ping() == {'errors': (status, payload)}
-
-
-@pytest.mark.parametrize(('status', 'body', 'error'), [
-    (200, b'invalid', PyAILUnexpectedResponse), (200, 1, PyAILUnexpectedResponse),
-    (401, b'login', AILAuthenticationError), (403, b'', AILPermissionError),
-    (404, b'html', AILNotFoundError), (429, b'try later', AILRateLimitError),
-    (502, {'reason': KEY}, AILServerError), (503, b'html', AILServerError),
+@pytest.mark.parametrize(('status', 'error'), [
+    (400, AILBadRequestError), (401, AILAuthenticationError), (403, AILPermissionError),
+    (404, AILNotFoundError), (422, AILServerError), (429, AILRateLimitError),
+    (500, AILServerError), (503, AILServerError),
 ])
-def test_bad_api_response_after_init(send, status, body, error):
-    send.side_effect = [response(), response(status, body)]
+@pytest.mark.parametrize('body', [{'reason': KEY}, KEY.encode(), b''])
+def test_http_error_depends_on_status_only(send, status, error, body):
+    send.side_effect = [response(), response(status, body), response(status, body)]
     with PyAIL(URL, KEY) as ail:
-        with pytest.raises(error) as failure:
+        for request in (ail.get_version, ail.ping):
+            with pytest.raises(AILServerError) as failure:
+                request()
+            assert type(failure.value) is error
+            assert failure.value.status_code == status
+            assert failure.value.message == str(failure.value)
+            assert KEY not in failure.value.message
+
+
+@pytest.mark.parametrize('body', [b'invalid', 1])
+def test_bad_api_response_after_init(send, body):
+    send.side_effect = [response(), response(body=body)]
+    with PyAIL(URL, KEY) as ail:
+        with pytest.raises(PyAILUnexpectedResponse) as failure:
             ail.get_uuid()
-        assert failure.value.status_code == status
-        assert KEY not in str(failure.value)
+        assert failure.value.status_code == 200
+
+
+def test_chat_export_propagates_http_errors(send, tmp_path):
+    send.side_effect = [response(), response(403, {'error': KEY})]
+    with PyAIL(URL, KEY) as ail:
+        with pytest.raises(AILPermissionError) as failure:
+            ail.export_chat_instance('example', tmp_path)
+    assert failure.value.status_code == 403
+    assert KEY not in str(failure.value)
 
 
 def test_diagnostics_do_not_leak_data(send, caplog, capsys):
@@ -357,9 +378,8 @@ def test_diagnostics_do_not_leak_data(send, caplog, capsys):
     with caplog.at_level(logging.DEBUG, logger='pyail'):
         with PyAIL(URL, KEY, auth=auth, debug=True) as ail:
             ail.get_chats('sensitive-path', languages=['sensitive-query'])
-            result = ail.get_version()
             with pytest.raises(AILPermissionError) as chat_error:
-                raise_chat_api_error(result)
+                ail.get_chat_instances()
             with pytest.raises(AILServerError) as server_error:
                 ail.import_crawler_capture(capture)
             with pytest.raises(AILConnectionError) as network_error:

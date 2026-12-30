@@ -13,9 +13,6 @@ def chat_query_params(page, page_size, languages=None, **params):
 
 def raise_chat_api_error(response):
     if isinstance(response, dict) and 'errors' in response:
-        errors = response['errors']
-        if isinstance(errors, tuple) and len(errors) == 2 and isinstance(errors[0], int):
-            raise AILServerError.from_status(errors[0])
         raise AILServerError('Chat API request failed.')
     if not isinstance(response, dict):
         raise PyAILUnexpectedResponse('Invalid chat API response.')

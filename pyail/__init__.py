@@ -17,7 +17,7 @@ logger.setLevel(logging.WARNING)
 
 
 from .exceptions import (
-    AILAuthenticationError, AILConnectionError, AILInvalidURL, AILNotFoundError,
+    AILAuthenticationError, AILBadRequestError, AILConnectionError, AILInvalidURL, AILNotFoundError,
     AILPermissionError, AILRateLimitError, AILServerError, AILSSLError,
     AILTimeoutError, MissingDependency, NoKey, NoURL, PyAILEmptyResponse,
     PyAILError, PyAILInvalidFormat, PyAILNotImplementedYet, PyAILUnexpectedResponse,

@@ -50,6 +50,10 @@ class AILServerError(PyAILError):
         return error(f'{message} (HTTP {status_code}).', status_code)
 
 
+class AILBadRequestError(AILServerError):
+    pass
+
+
 class AILAuthenticationError(AILServerError):
     pass
 
@@ -67,6 +71,7 @@ class AILRateLimitError(AILServerError):
 
 
 _HTTP_ERRORS = {
+    400: (AILBadRequestError, 'AIL rejected the request'),
     401: (AILAuthenticationError, 'AIL authentication failed'),
     403: (AILPermissionError, 'Access to the AIL resource was denied'),
     404: (AILNotFoundError, 'AIL resource not found'),
